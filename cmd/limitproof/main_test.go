@@ -1,0 +1,120 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func call(terminal bool, input string, args ...string) (string, int) {
+	var out bytes.Buffer
+	code := run(context.Background(), args, bufio.NewReader(strings.NewReader(input)), terminal, &out)
+	return out.String(), code
+}
+
+func TestSendsEveryRequestAndReportsRateLimit(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		hits[r.Method]++
+		if hits[r.Method] > 10 {
+			w.Header().Set("Retry-After", "30")
+			http.Error(w, "too many\x1b[31m requests", http.StatusTooManyRequests)
+		}
+	}))
+	defer s.Close()
+
+	out, code := call(false, "", s.URL, "40")
+	if code != 0 || hits["GET"] != 40 || hits["POST"] != 40 {
+		t.Fatalf("code %d, hits %v\n%s", code, hits, out)
+	}
+	for _, want := range []string{"30 requests got 429", "Retry-After: 30", "server says: too many[31m requests"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q\n%s", want, out)
+		}
+	}
+	if strings.ContainsRune(out, '\x1b') {
+		t.Error("escape character reached the output")
+	}
+}
+
+func TestServerErrorsDoNotStopTheRun(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer s.Close()
+	// Also covers asking for both values.
+	out, code := call(true, s.URL+"\n30\n\n")
+	if code != 0 || hits != 60 {
+		t.Fatalf("code %d, hits %d\n%s", code, hits, out)
+	}
+}
+
+func TestRefusalsAndBadInput(t *testing.T) {
+	for _, tt := range []struct {
+		code     int
+		terminal bool
+		input    string
+		args     []string
+	}{
+		{4, false, "", []string{"http://example.invalid", "1"}},
+		{4, true, "\n", []string{"http://example.invalid", "1"}},
+		{2, false, "", nil},
+		{2, false, "", []string{"ftp://x", "1"}},
+		{2, false, "", []string{"http://localhost", "0"}},
+		{2, false, "", []string{"http://localhost", "5001"}},
+		{2, false, "", []string{"http://localhost", "1", "{name:ali}"}},
+	} {
+		if out, code := call(tt.terminal, tt.input, tt.args...); code != tt.code {
+			t.Errorf("%v: code %d, want %d\n%s", tt.args, code, tt.code, out)
+		}
+	}
+}
+
+func TestPostBody(t *testing.T) {
+	var mu sync.Mutex
+	bodies := map[string]int{}
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		bodies[r.Method+" "+r.Header.Get("Content-Type")+" "+string(data)]++
+	}))
+	defer s.Close()
+
+	out, code := call(false, "", s.URL, "5", `{"name":"ali"}`)
+	if code != 0 || bodies["GET  "] != 5 || bodies[`POST application/json {"name":"ali"}`] != 5 {
+		t.Fatalf("code %d, got %v\n%s", code, bodies, out)
+	}
+}
+
+func TestPostForm(t *testing.T) {
+	var mu sync.Mutex
+	good := 0
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.PostFormValue("username") == "ali" && r.PostFormValue("password") == "a+b %=1" {
+			mu.Lock()
+			defer mu.Unlock()
+			good++
+		}
+	}))
+	defer s.Close()
+
+	out, code := call(false, "", s.URL, "5", "username=ali&password=a+b %=1")
+	if code != 0 || good != 5 {
+		t.Fatalf("code %d, good %d\n%s", code, good, out)
+	}
+}
