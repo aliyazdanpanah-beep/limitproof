@@ -1,3 +1,3 @@
-module github.com/OWNER/limitproof
+module github.com/aliyazdanpanah-beep/limitproof
 
 go 1.25
