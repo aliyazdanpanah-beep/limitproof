@@ -33,7 +33,7 @@ func TestSendsEveryRequestAndReportsRateLimit(t *testing.T) {
 	defer s.Close()
 
 	out, code := call(false, "", s.URL, "40")
-	if code != 0 || hits["GET"] != 40 || hits["POST"] != 40 {
+	if code != 0 || hits["GET"] != 40 || hits["POST"] != 0 {
 		t.Fatalf("code %d, hits %v\n%s", code, hits, out)
 	}
 	for _, want := range []string{"30 requests got 429", "Retry-After: 30", "server says: too many[31m requests"} {
@@ -56,9 +56,9 @@ func TestServerErrorsDoNotStopTheRun(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer s.Close()
-	// Also covers asking for both values.
+	// Also covers asking for the values.
 	out, code := call(true, s.URL+"\n30\n\n")
-	if code != 0 || hits != 60 {
+	if code != 0 || hits != 30 {
 		t.Fatalf("code %d, hits %d\n%s", code, hits, out)
 	}
 }
@@ -96,7 +96,7 @@ func TestPostBody(t *testing.T) {
 	defer s.Close()
 
 	out, code := call(false, "", s.URL, "5", `{"name":"ali"}`)
-	if code != 0 || bodies["GET  "] != 5 || bodies[`POST application/json {"name":"ali"}`] != 5 {
+	if code != 0 || len(bodies) != 1 || bodies[`POST application/json {"name":"ali"}`] != 5 {
 		t.Fatalf("code %d, got %v\n%s", code, bodies, out)
 	}
 }
@@ -116,5 +116,24 @@ func TestPostForm(t *testing.T) {
 	out, code := call(false, "", s.URL, "5", "username=ali&password=a+b %=1")
 	if code != 0 || good != 5 {
 		t.Fatalf("code %d, good %d\n%s", code, good, out)
+	}
+}
+
+func TestMethodFollowsBody(t *testing.T) {
+	var mu sync.Mutex
+	var methods map[string]int
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		methods[r.Method]++
+	}))
+	defer s.Close()
+
+	for body, want := range map[string]string{"": "GET", "{}": "POST"} {
+		methods = map[string]int{}
+		out, code := call(false, "", s.URL, "3", body)
+		if code != 0 || len(methods) != 1 || methods[want] != 3 {
+			t.Errorf("body %q: code %d, got %v\n%s", body, code, methods, out)
+		}
 	}
 }

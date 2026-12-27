@@ -1,4 +1,4 @@
-// Command limitproof sends a number of GET and POST requests to an address and
+// Command limitproof sends a number of GET or POST requests to an address and
 // reports what the server answered, including its rate-limit errors.
 package main
 
@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	// maxCount applies to each method, so one run sends at most 10,000 requests.
+	// maxCount is the most requests one run sends.
 	maxCount    = 5000
 	concurrency = 10
 	rate        = 50 // requests started per second
@@ -33,9 +33,9 @@ const (
 
 const usage = `Usage: limitproof URL COUNT [BODY] [--yes]
 
-Sends COUNT GET requests and then COUNT POST requests to URL.
-BODY is sent with each POST; the default is {}. It can be JSON, or form
-fields written as name=value&name=value.
+Sends COUNT requests to URL. Without BODY they are GET requests. With BODY
+they are POST requests: BODY can be JSON, or form fields written as
+name=value&name=value. Use '{}' for a POST that needs no data.
 COUNT is 1 to 5000. --yes skips the permission question.
 Run without arguments to be asked for the values.`
 
@@ -69,7 +69,7 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		}
 	}
 	if len(args) == 0 && terminal {
-		args = []string{ask("URL: "), ask("Number of requests: "), ask("POST body, JSON or name=value&name=value (Enter for {}): ")}
+		args = []string{ask("URL: "), ask("Number of requests: "), ask("Body for POST, JSON or name=value&name=value (Enter to send GET): ")}
 	}
 	if len(args) < 2 || len(args) > 3 {
 		fmt.Fprintln(out, usage)
@@ -87,22 +87,26 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		return 2
 	}
 
-	body := "{}"
+	method, body, contentType := http.MethodGet, "", ""
 	if len(args) == 3 && args[2] != "" {
-		body = args[2]
-	}
-	body, contentType, ok := encodeBody(body)
-	if !ok {
-		// The body is not echoed: it may contain a password.
-		fmt.Fprintln(out, `Error: the body must be JSON, such as '{"name":"ali"}', or form fields, such as 'username=ali&password=1234'`)
-		return 2
+		var ok bool
+		method = http.MethodPost
+		if body, contentType, ok = encodeBody(args[2]); !ok {
+			// The body is not echoed: it may contain a password.
+			fmt.Fprintln(out, `Error: the body must be JSON, such as '{"name":"ali"}', or form fields, such as 'username=ali&password=1234'`)
+			return 2
+		}
 	}
 
 	if !yes && !loopback(target) {
 		ok := false
 		if terminal {
-			answer := ask(fmt.Sprintf("This sends %d requests to %s. The POST requests may create real data.\n"+
-				"Do you own this service or have permission to test it? [y/N] ", 2*count, target.Host))
+			warning := ""
+			if method == http.MethodPost {
+				warning = " POST requests may create real data."
+			}
+			answer := ask(fmt.Sprintf("This sends %d %s requests to %s.%s\n"+
+				"Do you own this service or have permission to test it? [y/N] ", count, method, target.Host, warning))
 			ok = strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
 		}
 		if !ok {
@@ -111,24 +115,19 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		}
 	}
 
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		if ctx.Err() != nil {
-			break
-		}
-		fmt.Fprintf(out, "\nSending %d %s requests...\n", count, method)
-		cfg := engine.Config{URL: args[0], Method: method, Requests: count,
-			Concurrency: concurrency, Rate: rate, Timeout: timeout}
-		if method == http.MethodPost {
-			cfg.Body = []byte(body)
-			cfg.Header = http.Header{"Content-Type": {contentType}}
-		}
-		result, err := engine.Run(ctx, cfg)
-		if err != nil && ctx.Err() == nil {
-			fmt.Fprintln(out, "Error:", err)
-			return 3
-		}
-		report(out, method, count, result.Samples)
+	fmt.Fprintf(out, "\nSending %d %s requests...\n", count, method)
+	cfg := engine.Config{URL: args[0], Method: method, Requests: count,
+		Concurrency: concurrency, Rate: rate, Timeout: timeout}
+	if method == http.MethodPost {
+		cfg.Body = []byte(body)
+		cfg.Header = http.Header{"Content-Type": {contentType}}
 	}
+	result, err := engine.Run(ctx, cfg)
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintln(out, "Error:", err)
+		return 3
+	}
+	report(out, method, count, result.Samples)
 	if ctx.Err() != nil {
 		fmt.Fprintln(out, "\nInterrupted: the results are partial.")
 		return 130
