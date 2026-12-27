@@ -147,7 +147,7 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		fmt.Fprintln(out, "Error:", err)
 		return 3
 	}
-	report(out, method, count, result.Samples)
+	report(out, method, count, result.Samples, hider(header))
 	if ctx.Err() != nil {
 		fmt.Fprintln(out, "\nInterrupted: the results are partial.")
 		return 130
@@ -222,7 +222,7 @@ func loopback(u *url.URL) bool {
 }
 
 // report prints the answers for one method.
-func report(out io.Writer, method string, planned int, samples []engine.Sample) {
+func report(out io.Writer, method string, planned int, samples []engine.Sample, hide *strings.Replacer) {
 	statuses := map[int]int{}
 	failures := map[engine.ErrorClass]int{}
 	messages := map[int]string{} // first error body per status
@@ -233,7 +233,7 @@ func report(out io.Writer, method string, planned int, samples []engine.Sample) 
 			continue
 		}
 		statuses[s.Status]++
-		if text := clean(s.ErrorBody); text != "" && messages[s.Status] == "" {
+		if text := hide.Replace(clean(s.ErrorBody)); text != "" && messages[s.Status] == "" {
 			messages[s.Status] = text
 		}
 		if s.Status == http.StatusTooManyRequests && limited == nil {
@@ -257,9 +257,35 @@ func report(out io.Writer, method string, planned int, samples []engine.Sample) 
 	}
 	fmt.Fprintf(out, "  Rate limit: yes, %d requests got 429, starting at request #%d.\n",
 		statuses[http.StatusTooManyRequests], limited.Seq+1)
-	if wait := clean(limited.Headers.Get("Retry-After")); wait != "" {
+	if wait := hide.Replace(clean(limited.Headers.Get("Retry-After"))); wait != "" {
 		fmt.Fprintf(out, "  Retry-After: %s\n", wait)
 	}
+}
+
+// hider removes header values from server text, because some servers repeat a
+// rejected token in their error message.
+func hider(header http.Header) *strings.Replacer {
+	var secrets []string
+	for name, values := range header {
+		if name == "Content-Type" || name == "Accept" || name == "User-Agent" {
+			continue
+		}
+		for _, v := range values {
+			secrets = append(secrets, v)
+			// Also hide the token without its scheme, as in "Bearer <token>".
+			if _, token, found := strings.Cut(v, " "); found {
+				secrets = append(secrets, token)
+			}
+		}
+	}
+	// Short values would blank out ordinary words. Longest goes first.
+	secrets = slices.DeleteFunc(secrets, func(s string) bool { return len(s) < 6 })
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	var pairs []string
+	for _, s := range secrets {
+		pairs = append(pairs, s, "REDACTED")
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 // clean puts server text on one line and removes control characters, so that a

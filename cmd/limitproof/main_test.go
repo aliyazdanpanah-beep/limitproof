@@ -160,3 +160,16 @@ func TestHeaders(t *testing.T) {
 		t.Fatalf("codes %d %d, good %d\n%s%s", code1, code2, good, out1, out2)
 	}
 }
+
+func TestHeaderValuesAreNotPrinted(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		http.Error(w, "bad token "+token+" in "+r.Header.Get("Authorization"), http.StatusUnauthorized)
+	}))
+	defer s.Close()
+
+	out, _ := call(false, "", s.URL, "2", "-H", "Authorization: Bearer s3cret-token")
+	if strings.Contains(out, "s3cret") || !strings.Contains(out, "REDACTED") {
+		t.Fatal(out)
+	}
+}
