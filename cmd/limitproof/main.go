@@ -31,12 +31,12 @@ const (
 	timeout     = 5 * time.Second
 )
 
-const usage = `Usage: limitproof URL COUNT [BODY] [--yes]
+const usage = `Usage: limitproof URL COUNT [BODY] [-H 'Name: value']... [--yes]
 
 Sends COUNT requests to URL. Without BODY they are GET requests. With BODY
 they are POST requests: BODY can be JSON, or form fields written as
 name=value&name=value. Use '{}' for a POST that needs no data.
-COUNT is 1 to 5000. --yes skips the permission question.
+COUNT is 1 to 5000. -H adds a header and can be repeated. --yes skips the permission question.
 Run without arguments to be asked for the values.`
 
 func main() {
@@ -50,8 +50,11 @@ func main() {
 // run returns the exit code: 0 done, 2 wrong input, 3 internal error,
 // 4 not permitted, 130 interrupted.
 func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, out io.Writer) int {
-	yes := slices.Contains(args, "--yes")
-	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--yes" })
+	args, headerLines, yes, ok := splitFlags(args)
+	if !ok {
+		fmt.Fprintln(out, usage)
+		return 2
+	}
 
 	ask := func(question string) string {
 		fmt.Fprint(out, question)
@@ -70,6 +73,16 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 	}
 	if len(args) == 0 && terminal {
 		args = []string{ask("URL: "), ask("Number of requests: "), ask("Body for POST, JSON or name=value&name=value (Enter to send GET): ")}
+		for ctx.Err() == nil {
+			line := ask("Header, 'Name: value' (Enter to finish): ")
+			if line == "" {
+				break
+			}
+			headerLines = append(headerLines, line)
+		}
+		if ctx.Err() != nil {
+			return 130
+		}
 	}
 	if len(args) < 2 || len(args) > 3 {
 		fmt.Fprintln(out, usage)
@@ -89,7 +102,6 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 
 	method, body, contentType := http.MethodGet, "", ""
 	if len(args) == 3 && args[2] != "" {
-		var ok bool
 		method = http.MethodPost
 		if body, contentType, ok = encodeBody(args[2]); !ok {
 			// The body is not echoed: it may contain a password.
@@ -98,8 +110,17 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		}
 	}
 
+	header, err := parseHeaders(headerLines)
+	if err != nil {
+		fmt.Fprintln(out, "Error:", err)
+		return 2
+	}
+	if contentType != "" && header.Get("Content-Type") == "" {
+		header.Set("Content-Type", contentType)
+	}
+
 	if !yes && !loopback(target) {
-		ok := false
+		ok = false
 		if terminal {
 			warning := ""
 			if method == http.MethodPost {
@@ -117,10 +138,9 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 
 	fmt.Fprintf(out, "\nSending %d %s requests...\n", count, method)
 	cfg := engine.Config{URL: args[0], Method: method, Requests: count,
-		Concurrency: concurrency, Rate: rate, Timeout: timeout}
+		Header: header, Concurrency: concurrency, Rate: rate, Timeout: timeout}
 	if method == http.MethodPost {
 		cfg.Body = []byte(body)
-		cfg.Header = http.Header{"Content-Type": {contentType}}
 	}
 	result, err := engine.Run(ctx, cfg)
 	if err != nil && ctx.Err() == nil {
@@ -133,6 +153,47 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		return 130
 	}
 	return 0
+}
+
+// splitFlags separates the flags from the positional values.
+func splitFlags(args []string) (values, headers []string, yes, ok bool) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--yes":
+			yes = true
+		case "-H", "--header":
+			if i+1 == len(args) {
+				return nil, nil, false, false
+			}
+			i++
+			headers = append(headers, args[i])
+		default:
+			values = append(values, args[i])
+		}
+	}
+	return values, headers, yes, true
+}
+
+// parseHeaders reads "Name: value" lines. Errors give the position and never
+// the text, because a header often holds a secret.
+func parseHeaders(lines []string) (http.Header, error) {
+	header := http.Header{}
+	for i, line := range lines {
+		name, value, found := strings.Cut(line, ":")
+		value = strings.TrimSpace(value)
+		if !found || !validName(name) || strings.ContainsFunc(value, func(r rune) bool { return r != '\t' && unicode.IsControl(r) }) {
+			return nil, fmt.Errorf("header %d must look like 'Name: value'", i+1)
+		}
+		header.Add(name, value)
+	}
+	return header, nil
+}
+
+// validName reports whether name is a legal HTTP header name.
+func validName(name string) bool {
+	return name != "" && !strings.ContainsFunc(name, func(r rune) bool {
+		return r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("!#$%&'*+-.^_`|~", r))
+	})
 }
 
 // encodeBody works out which kind of body the user typed. Form values are

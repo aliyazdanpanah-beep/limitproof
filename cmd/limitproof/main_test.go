@@ -57,7 +57,7 @@ func TestServerErrorsDoNotStopTheRun(t *testing.T) {
 	}))
 	defer s.Close()
 	// Also covers asking for the values.
-	out, code := call(true, s.URL+"\n30\n\n")
+	out, code := call(true, s.URL+"\n30\n\n\n")
 	if code != 0 || hits != 30 {
 		t.Fatalf("code %d, hits %d\n%s", code, hits, out)
 	}
@@ -77,6 +77,9 @@ func TestRefusalsAndBadInput(t *testing.T) {
 		{2, false, "", []string{"http://localhost", "0"}},
 		{2, false, "", []string{"http://localhost", "5001"}},
 		{2, false, "", []string{"http://localhost", "1", "{name:ali}"}},
+		{2, false, "", []string{"http://localhost", "1", "-H"}},
+		{2, false, "", []string{"http://localhost", "1", "-H", "no-colon"}},
+		{2, false, "", []string{"http://localhost", "1", "-H", "Bad Name: x"}},
 	} {
 		if out, code := call(tt.terminal, tt.input, tt.args...); code != tt.code {
 			t.Errorf("%v: code %d, want %d\n%s", tt.args, code, tt.code, out)
@@ -135,5 +138,25 @@ func TestMethodFollowsBody(t *testing.T) {
 		if code != 0 || len(methods) != 1 || methods[want] != 3 {
 			t.Errorf("body %q: code %d, got %v\n%s", body, code, methods, out)
 		}
+	}
+}
+
+func TestHeaders(t *testing.T) {
+	var mu sync.Mutex
+	good := 0
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") == "Bearer abc:def" && r.Header.Get("X-API-Key") == "k1" {
+			good++
+		}
+	}))
+	defer s.Close()
+
+	// GET with flags, then POST with headers typed at the prompts.
+	out1, code1 := call(false, "", s.URL, "3", "-H", "Authorization: Bearer abc:def", "--header", "X-API-Key: k1")
+	out2, code2 := call(true, s.URL+"\n3\n{}\nAuthorization: Bearer abc:def\nX-API-Key: k1\n\n")
+	if code1 != 0 || code2 != 0 || good != 6 {
+		t.Fatalf("codes %d %d, good %d\n%s%s", code1, code2, good, out1, out2)
 	}
 }
