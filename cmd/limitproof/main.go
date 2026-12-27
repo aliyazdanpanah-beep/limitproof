@@ -1,4 +1,4 @@
-// Command limitproof sends a number of GET and POST requests to an address and
+// Command limitproof sends a number of GET or POST requests to an address and
 // reports what the server answered, including its rate-limit errors.
 package main
 
@@ -24,19 +24,19 @@ import (
 )
 
 const (
-	// maxCount applies to each method, so one run sends at most 10,000 requests.
+	// maxCount is the most requests one run sends.
 	maxCount    = 5000
 	concurrency = 10
 	rate        = 50 // requests started per second
 	timeout     = 5 * time.Second
 )
 
-const usage = `Usage: limitproof URL COUNT [BODY] [--yes]
+const usage = `Usage: limitproof URL COUNT [BODY] [-H 'Name: value']... [--yes]
 
-Sends COUNT GET requests and then COUNT POST requests to URL.
-BODY is sent with each POST; the default is {}. It can be JSON, or form
-fields written as name=value&name=value.
-COUNT is 1 to 5000. --yes skips the permission question.
+Sends COUNT requests to URL. Without BODY they are GET requests. With BODY
+they are POST requests: BODY can be JSON, or form fields written as
+name=value&name=value. Use '{}' for a POST that needs no data.
+COUNT is 1 to 5000. -H adds a header and can be repeated. --yes skips the permission question.
 Run without arguments to be asked for the values.`
 
 func main() {
@@ -50,8 +50,11 @@ func main() {
 // run returns the exit code: 0 done, 2 wrong input, 3 internal error,
 // 4 not permitted, 130 interrupted.
 func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, out io.Writer) int {
-	yes := slices.Contains(args, "--yes")
-	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--yes" })
+	args, headerLines, yes, ok := splitFlags(args)
+	if !ok {
+		fmt.Fprintln(out, usage)
+		return 2
+	}
 
 	ask := func(question string) string {
 		fmt.Fprint(out, question)
@@ -69,7 +72,17 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		}
 	}
 	if len(args) == 0 && terminal {
-		args = []string{ask("URL: "), ask("Number of requests: "), ask("POST body, JSON or name=value&name=value (Enter for {}): ")}
+		args = []string{ask("URL: "), ask("Number of requests: "), ask("Body for POST, JSON or name=value&name=value (Enter to send GET): ")}
+		for ctx.Err() == nil {
+			line := ask("Header, 'Name: value' (Enter to finish): ")
+			if line == "" {
+				break
+			}
+			headerLines = append(headerLines, line)
+		}
+		if ctx.Err() != nil {
+			return 130
+		}
 	}
 	if len(args) < 2 || len(args) > 3 {
 		fmt.Fprintln(out, usage)
@@ -87,22 +100,34 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		return 2
 	}
 
-	body := "{}"
+	method, body, contentType := http.MethodGet, "", ""
 	if len(args) == 3 && args[2] != "" {
-		body = args[2]
+		method = http.MethodPost
+		if body, contentType, ok = encodeBody(args[2]); !ok {
+			// The body is not echoed: it may contain a password.
+			fmt.Fprintln(out, `Error: the body must be JSON, such as '{"name":"ali"}', or form fields, such as 'username=ali&password=1234'`)
+			return 2
+		}
 	}
-	body, contentType, ok := encodeBody(body)
-	if !ok {
-		// The body is not echoed: it may contain a password.
-		fmt.Fprintln(out, `Error: the body must be JSON, such as '{"name":"ali"}', or form fields, such as 'username=ali&password=1234'`)
+
+	header, err := parseHeaders(headerLines)
+	if err != nil {
+		fmt.Fprintln(out, "Error:", err)
 		return 2
+	}
+	if contentType != "" && header.Get("Content-Type") == "" {
+		header.Set("Content-Type", contentType)
 	}
 
 	if !yes && !loopback(target) {
-		ok := false
+		ok = false
 		if terminal {
-			answer := ask(fmt.Sprintf("This sends %d requests to %s. The POST requests may create real data.\n"+
-				"Do you own this service or have permission to test it? [y/N] ", 2*count, target.Host))
+			warning := ""
+			if method == http.MethodPost {
+				warning = " POST requests may create real data."
+			}
+			answer := ask(fmt.Sprintf("This sends %d %s requests to %s.%s\n"+
+				"Do you own this service or have permission to test it? [y/N] ", count, method, target.Host, warning))
 			ok = strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
 		}
 		if !ok {
@@ -111,29 +136,64 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		}
 	}
 
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		if ctx.Err() != nil {
-			break
-		}
-		fmt.Fprintf(out, "\nSending %d %s requests...\n", count, method)
-		cfg := engine.Config{URL: args[0], Method: method, Requests: count,
-			Concurrency: concurrency, Rate: rate, Timeout: timeout}
-		if method == http.MethodPost {
-			cfg.Body = []byte(body)
-			cfg.Header = http.Header{"Content-Type": {contentType}}
-		}
-		result, err := engine.Run(ctx, cfg)
-		if err != nil && ctx.Err() == nil {
-			fmt.Fprintln(out, "Error:", err)
-			return 3
-		}
-		report(out, method, count, result.Samples)
+	fmt.Fprintf(out, "\nSending %d %s requests...\n", count, method)
+	cfg := engine.Config{URL: args[0], Method: method, Requests: count,
+		Header: header, Concurrency: concurrency, Rate: rate, Timeout: timeout}
+	if method == http.MethodPost {
+		cfg.Body = []byte(body)
 	}
+	result, err := engine.Run(ctx, cfg)
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintln(out, "Error:", err)
+		return 3
+	}
+	report(out, method, count, result.Samples, hider(header))
 	if ctx.Err() != nil {
 		fmt.Fprintln(out, "\nInterrupted: the results are partial.")
 		return 130
 	}
 	return 0
+}
+
+// splitFlags separates the flags from the positional values.
+func splitFlags(args []string) (values, headers []string, yes, ok bool) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--yes":
+			yes = true
+		case "-H", "--header":
+			if i+1 == len(args) {
+				return nil, nil, false, false
+			}
+			i++
+			headers = append(headers, args[i])
+		default:
+			values = append(values, args[i])
+		}
+	}
+	return values, headers, yes, true
+}
+
+// parseHeaders reads "Name: value" lines. Errors give the position and never
+// the text, because a header often holds a secret.
+func parseHeaders(lines []string) (http.Header, error) {
+	header := http.Header{}
+	for i, line := range lines {
+		name, value, found := strings.Cut(line, ":")
+		value = strings.TrimSpace(value)
+		if !found || !validName(name) || strings.ContainsFunc(value, func(r rune) bool { return r != '\t' && unicode.IsControl(r) }) {
+			return nil, fmt.Errorf("header %d must look like 'Name: value'", i+1)
+		}
+		header.Add(name, value)
+	}
+	return header, nil
+}
+
+// validName reports whether name is a legal HTTP header name.
+func validName(name string) bool {
+	return name != "" && !strings.ContainsFunc(name, func(r rune) bool {
+		return r > unicode.MaxASCII || !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("!#$%&'*+-.^_`|~", r))
+	})
 }
 
 // encodeBody works out which kind of body the user typed. Form values are
@@ -162,7 +222,7 @@ func loopback(u *url.URL) bool {
 }
 
 // report prints the answers for one method.
-func report(out io.Writer, method string, planned int, samples []engine.Sample) {
+func report(out io.Writer, method string, planned int, samples []engine.Sample, hide *strings.Replacer) {
 	statuses := map[int]int{}
 	failures := map[engine.ErrorClass]int{}
 	messages := map[int]string{} // first error body per status
@@ -173,7 +233,7 @@ func report(out io.Writer, method string, planned int, samples []engine.Sample) 
 			continue
 		}
 		statuses[s.Status]++
-		if text := clean(s.ErrorBody); text != "" && messages[s.Status] == "" {
+		if text := hide.Replace(clean(s.ErrorBody)); text != "" && messages[s.Status] == "" {
 			messages[s.Status] = text
 		}
 		if s.Status == http.StatusTooManyRequests && limited == nil {
@@ -197,9 +257,35 @@ func report(out io.Writer, method string, planned int, samples []engine.Sample) 
 	}
 	fmt.Fprintf(out, "  Rate limit: yes, %d requests got 429, starting at request #%d.\n",
 		statuses[http.StatusTooManyRequests], limited.Seq+1)
-	if wait := clean(limited.Headers.Get("Retry-After")); wait != "" {
+	if wait := hide.Replace(clean(limited.Headers.Get("Retry-After"))); wait != "" {
 		fmt.Fprintf(out, "  Retry-After: %s\n", wait)
 	}
+}
+
+// hider removes header values from server text, because some servers repeat a
+// rejected token in their error message.
+func hider(header http.Header) *strings.Replacer {
+	var secrets []string
+	for name, values := range header {
+		if name == "Content-Type" || name == "Accept" || name == "User-Agent" {
+			continue
+		}
+		for _, v := range values {
+			secrets = append(secrets, v)
+			// Also hide the token without its scheme, as in "Bearer <token>".
+			if _, token, found := strings.Cut(v, " "); found {
+				secrets = append(secrets, token)
+			}
+		}
+	}
+	// Short values would blank out ordinary words. Longest goes first.
+	secrets = slices.DeleteFunc(secrets, func(s string) bool { return len(s) < 6 })
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	var pairs []string
+	for _, s := range secrets {
+		pairs = append(pairs, s, "REDACTED")
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 // clean puts server text on one line and removes control characters, so that a
