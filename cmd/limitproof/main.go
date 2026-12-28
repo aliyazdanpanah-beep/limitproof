@@ -29,6 +29,7 @@ const (
 	concurrency = 10
 	rate        = 50 // requests started per second
 	timeout     = 5 * time.Second
+	maxMessage  = 300 // characters of a server message that are printed
 )
 
 const usage = `Usage: limitproof URL COUNT [BODY] [-H 'Name: value']... [--yes]
@@ -233,8 +234,9 @@ func report(out io.Writer, method string, planned int, samples []engine.Sample, 
 			continue
 		}
 		statuses[s.Status]++
-		if text := hide.Replace(clean(s.ErrorBody)); text != "" && messages[s.Status] == "" {
-			messages[s.Status] = text
+		if messages[s.Status] == "" && s.ErrorBody != "" {
+			// Hide first and cut afterwards: a cut secret would not match.
+			messages[s.Status] = shorten(clean(hide.Replace(s.ErrorBody)))
 		}
 		if s.Status == http.StatusTooManyRequests && limited == nil {
 			limited = &samples[i]
@@ -286,6 +288,15 @@ func hider(header http.Header) *strings.Replacer {
 		pairs = append(pairs, s, "REDACTED")
 	}
 	return strings.NewReplacer(pairs...)
+}
+
+// shorten limits how much of a server message is printed.
+func shorten(s string) string {
+	runes := []rune(s)
+	if len(runes) <= maxMessage {
+		return s
+	}
+	return string(runes[:maxMessage]) + "..."
 }
 
 // clean puts server text on one line and removes control characters, so that a

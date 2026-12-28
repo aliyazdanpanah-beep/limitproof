@@ -17,8 +17,9 @@ import (
 const (
 	// maxBodyBytes is the most that is read from any response body.
 	maxBodyBytes = 64 << 10
-	// errorBodyBytes is how much of an error response is kept for the report.
-	errorBodyBytes = 300
+	// ErrorBodyBytes is how much of an error response is kept. It is much more
+	// than is printed, so that secrets can be hidden before the text is cut.
+	ErrorBodyBytes = 8 << 10
 
 	// pacingSlack is how much lost time the scheduler may win back. It absorbs
 	// timer jitter without letting a stalled run fire a burst of requests.
@@ -246,7 +247,7 @@ func send(ctx context.Context, client *http.Client, cfg Config, j job) (s Sample
 	}
 	body64 := io.LimitReader(resp.Body, maxBodyBytes)
 	if resp.StatusCode >= 400 {
-		start, err := io.ReadAll(io.LimitReader(body64, errorBodyBytes))
+		start, err := io.ReadAll(io.LimitReader(body64, ErrorBodyBytes))
 		s.ErrorBody = string(start)
 		if err != nil {
 			s.Error = classify(err)

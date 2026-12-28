@@ -173,3 +173,15 @@ func TestHeaderValuesAreNotPrinted(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestSecretOnTheCutIsNotPartlyPrinted(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, strings.Repeat("x", 280)+r.Header.Get("X-Api-Key"), http.StatusUnauthorized)
+	}))
+	defer s.Close()
+
+	out, _ := call(false, "", s.URL, "1", "-H", "X-Api-Key: ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+	if strings.Contains(out, "ABCDEF") {
+		t.Fatal(out)
+	}
+}
