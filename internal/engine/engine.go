@@ -36,6 +36,13 @@ var rateLimitHeaders = []string{
 	"RateLimit", "RateLimit-Policy",
 }
 
+// The accepted range of Config.Rate. Outside it the interval between requests
+// becomes zero or overflows, which would turn pacing off.
+const (
+	MinRate = 1.0 / 3600 // one request per hour
+	MaxRate = 1000.0
+)
+
 // Config describes one phase of a run. No zero value means "unlimited".
 type Config struct {
 	URL         string
@@ -83,8 +90,8 @@ func (c Config) validate() (*url.URL, error) {
 		return nil, fmt.Errorf("requests must be positive, got %d", c.Requests)
 	case c.Concurrency <= 0:
 		return nil, fmt.Errorf("concurrency must be positive, got %d", c.Concurrency)
-	case !(c.Rate > 0): // also rejects NaN
-		return nil, fmt.Errorf("rate must be positive, got %v", c.Rate)
+	case !(c.Rate >= MinRate && c.Rate <= MaxRate): // also rejects NaN
+		return nil, fmt.Errorf("rate must be from 1 per hour to %v per second, got %v", MaxRate, c.Rate)
 	case c.Timeout <= 0:
 		return nil, fmt.Errorf("timeout must be positive, got %s", c.Timeout)
 	}
