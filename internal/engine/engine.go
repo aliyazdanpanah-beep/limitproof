@@ -71,6 +71,10 @@ type Sample struct {
 	Headers http.Header
 	// ErrorBody is the start of the response body when Status is 400 or more.
 	ErrorBody string
+	Timing    Timing
+	// Bytes is how much of the body was read, at most 64 KiB.
+	Bytes       int64
+	ContentType string
 }
 
 // Result holds the samples of the requests that were started, in Seq order.
@@ -212,7 +216,9 @@ func send(ctx context.Context, client *http.Client, cfg Config, j job) (s Sample
 
 	s = Sample{Phase: cfg.Phase, Seq: j.seq, Scheduled: j.scheduled, Start: time.Now()}
 	// s is a named result so that this deferred write reaches the caller.
-	defer func() { s.End = time.Now() }()
+	trace := &tracer{}
+	defer func() { s.End, s.Timing = time.Now(), trace.result() }()
+	ctx = trace.attach(ctx, s.Start)
 
 	var body io.Reader
 	if cfg.Body != nil {
@@ -237,6 +243,7 @@ func send(ctx context.Context, client *http.Client, cfg Config, j job) (s Sample
 	defer resp.Body.Close()
 
 	s.Status = resp.StatusCode
+	s.ContentType = resp.Header.Get("Content-Type")
 	for _, name := range rateLimitHeaders {
 		if values := resp.Header.Values(name); len(values) > 0 {
 			if s.Headers == nil {
@@ -249,12 +256,15 @@ func send(ctx context.Context, client *http.Client, cfg Config, j job) (s Sample
 	if resp.StatusCode >= 400 {
 		start, err := io.ReadAll(io.LimitReader(body64, ErrorBodyBytes))
 		s.ErrorBody = string(start)
+		s.Bytes = int64(len(start))
 		if err != nil {
 			s.Error = classify(err)
 			return s
 		}
 	}
-	if _, err := io.Copy(io.Discard, body64); err != nil {
+	n, err := io.Copy(io.Discard, body64)
+	s.Bytes += n
+	if err != nil {
 		s.Error = classify(err)
 	}
 	return s

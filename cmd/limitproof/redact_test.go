@@ -39,7 +39,7 @@ func TestBodyValuesAreNotPrinted(t *testing.T) {
 }
 
 func TestRedactor(t *testing.T) {
-	r := newRedactor(http.Header{"Cookie": {"sid=zz99"}}, `{"password":"1","name":"ali"}`)
+	r := newRedactor(http.Header{"Cookie": {"sid=zz99"}}, `{"password":"1","name":"ali"}`, nil)
 	for in, want := range map[string]string{
 		"limit is 15 per 10s for ali": "limit is 15 per 10s for ali",
 		"bad password 1.":             "bad password REDACTED.",
@@ -49,7 +49,7 @@ func TestRedactor(t *testing.T) {
 			t.Errorf("redact(%q) = %q, want %q", in, got, want)
 		}
 	}
-	long := newRedactor(nil, `{"password":"hunter2pass"}`)
+	long := newRedactor(nil, `{"password":"hunter2pass"}`, nil)
 	cut := strings.Repeat(" ", engine.ErrorBodyBytes-5) + "hunte"
 	if strings.Contains(long.redact(cut), "hunte") {
 		t.Error("a partial secret at the end of a cut body was kept")
