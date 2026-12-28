@@ -102,8 +102,9 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 	}
 
 	method, body, contentType := http.MethodGet, "", ""
+	typedBody := "" // before form encoding, for redaction
 	if len(args) == 3 && args[2] != "" {
-		method = http.MethodPost
+		method, typedBody = http.MethodPost, args[2]
 		if body, contentType, ok = encodeBody(args[2]); !ok {
 			// The body is not echoed: it may contain a password.
 			fmt.Fprintln(out, `Error: the body must be JSON, such as '{"name":"ali"}', or form fields, such as 'username=ali&password=1234'`)
@@ -148,7 +149,7 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		fmt.Fprintln(out, "Error:", err)
 		return 3
 	}
-	report(out, method, count, result.Samples, hider(header))
+	report(out, method, count, result.Samples, newRedactor(header, typedBody))
 	if ctx.Err() != nil {
 		fmt.Fprintln(out, "\nInterrupted: the results are partial.")
 		return 130
@@ -223,7 +224,7 @@ func loopback(u *url.URL) bool {
 }
 
 // report prints the answers for one method.
-func report(out io.Writer, method string, planned int, samples []engine.Sample, hide *strings.Replacer) {
+func report(out io.Writer, method string, planned int, samples []engine.Sample, hide *redactor) {
 	statuses := map[int]int{}
 	failures := map[engine.ErrorClass]int{}
 	messages := map[int]string{} // first error body per status
@@ -236,7 +237,7 @@ func report(out io.Writer, method string, planned int, samples []engine.Sample, 
 		statuses[s.Status]++
 		if messages[s.Status] == "" && s.ErrorBody != "" {
 			// Hide first and cut afterwards: a cut secret would not match.
-			messages[s.Status] = shorten(clean(hide.Replace(s.ErrorBody)))
+			messages[s.Status] = shorten(clean(hide.redact(s.ErrorBody)))
 		}
 		if s.Status == http.StatusTooManyRequests && limited == nil {
 			limited = &samples[i]
@@ -259,35 +260,9 @@ func report(out io.Writer, method string, planned int, samples []engine.Sample, 
 	}
 	fmt.Fprintf(out, "  Rate limit: yes, %d requests got 429, starting at request #%d.\n",
 		statuses[http.StatusTooManyRequests], limited.Seq+1)
-	if wait := hide.Replace(clean(limited.Headers.Get("Retry-After"))); wait != "" {
+	if wait := clean(hide.redact(limited.Headers.Get("Retry-After"))); wait != "" {
 		fmt.Fprintf(out, "  Retry-After: %s\n", wait)
 	}
-}
-
-// hider removes header values from server text, because some servers repeat a
-// rejected token in their error message.
-func hider(header http.Header) *strings.Replacer {
-	var secrets []string
-	for name, values := range header {
-		if name == "Content-Type" || name == "Accept" || name == "User-Agent" {
-			continue
-		}
-		for _, v := range values {
-			secrets = append(secrets, v)
-			// Also hide the token without its scheme, as in "Bearer <token>".
-			if _, token, found := strings.Cut(v, " "); found {
-				secrets = append(secrets, token)
-			}
-		}
-	}
-	// Short values would blank out ordinary words. Longest goes first.
-	secrets = slices.DeleteFunc(secrets, func(s string) bool { return len(s) < 6 })
-	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
-	var pairs []string
-	for _, s := range secrets {
-		pairs = append(pairs, s, "REDACTED")
-	}
-	return strings.NewReplacer(pairs...)
 }
 
 // shorten limits how much of a server message is printed.
