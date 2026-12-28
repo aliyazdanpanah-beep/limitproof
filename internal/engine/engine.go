@@ -17,8 +17,9 @@ import (
 const (
 	// maxBodyBytes is the most that is read from any response body.
 	maxBodyBytes = 64 << 10
-	// errorBodyBytes is how much of an error response is kept for the report.
-	errorBodyBytes = 300
+	// ErrorBodyBytes is how much of an error response is kept. It is much more
+	// than is printed, so that secrets can be hidden before the text is cut.
+	ErrorBodyBytes = 8 << 10
 
 	// pacingSlack is how much lost time the scheduler may win back. It absorbs
 	// timer jitter without letting a stalled run fire a burst of requests.
@@ -35,6 +36,13 @@ var rateLimitHeaders = []string{
 	"X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset",
 	"RateLimit", "RateLimit-Policy",
 }
+
+// The accepted range of Config.Rate. Outside it the interval between requests
+// becomes zero or overflows, which would turn pacing off.
+const (
+	MinRate = 1.0 / 3600 // one request per hour
+	MaxRate = 1000.0
+)
 
 // Config describes one phase of a run. No zero value means "unlimited".
 type Config struct {
@@ -83,8 +91,8 @@ func (c Config) validate() (*url.URL, error) {
 		return nil, fmt.Errorf("requests must be positive, got %d", c.Requests)
 	case c.Concurrency <= 0:
 		return nil, fmt.Errorf("concurrency must be positive, got %d", c.Concurrency)
-	case !(c.Rate > 0): // also rejects NaN
-		return nil, fmt.Errorf("rate must be positive, got %v", c.Rate)
+	case !(c.Rate >= MinRate && c.Rate <= MaxRate): // also rejects NaN
+		return nil, fmt.Errorf("rate must be from 1 per hour to %v per second, got %v", MaxRate, c.Rate)
 	case c.Timeout <= 0:
 		return nil, fmt.Errorf("timeout must be positive, got %s", c.Timeout)
 	}
@@ -239,7 +247,7 @@ func send(ctx context.Context, client *http.Client, cfg Config, j job) (s Sample
 	}
 	body64 := io.LimitReader(resp.Body, maxBodyBytes)
 	if resp.StatusCode >= 400 {
-		start, err := io.ReadAll(io.LimitReader(body64, errorBodyBytes))
+		start, err := io.ReadAll(io.LimitReader(body64, ErrorBodyBytes))
 		s.ErrorBody = string(start)
 		if err != nil {
 			s.Error = classify(err)

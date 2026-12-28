@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -230,10 +231,20 @@ func BenchmarkRun(b *testing.B) {
 	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer s.Close()
 	cfg := config(s.URL)
-	cfg.Requests, cfg.Concurrency, cfg.Rate = 100, 10, 1e9
+	cfg.Requests, cfg.Concurrency, cfg.Rate = 100, 10, MaxRate
 	for b.Loop() {
 		if _, err := Run(context.Background(), cfg); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestRateOutOfRange(t *testing.T) {
+	for _, rate := range []float64{-1, 0, 1e-300, MaxRate + 1, 2e9, math.Inf(1), math.NaN()} {
+		cfg := config("http://127.0.0.1:1")
+		cfg.Rate = rate
+		if _, err := Run(context.Background(), cfg); err == nil {
+			t.Errorf("rate %v was accepted", rate)
 		}
 	}
 }
