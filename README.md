@@ -49,6 +49,15 @@ Fields that look secret (password, token, key and similar) are hidden at any len
 values from 6 characters. A server that returns a transformed copy, such as a hash or
 base64, cannot be detected, so still check a message before sharing it.
 
+### JSON report
+
+The terminal shows a summary. Add `--json report.json` for the detailed data, described in
+[docs/json-report.md](docs/json-report.md).
+
+```bash
+./limitproof http://127.0.0.1:8080 200 --json report.json
+```
+
 ## Try it locally
 
 ```bash
