@@ -4,3 +4,6 @@
 
 Sends GET requests, or POST requests with a JSON or form body, to one URL and reports the
 answers, including 429. Custom headers can be added for tokens and API keys.
+
+Fixed: request values could appear in server error messages, and an invalid rate could turn
+off pacing.

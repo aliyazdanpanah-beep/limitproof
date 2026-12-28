@@ -44,8 +44,10 @@ Add headers with `-H`, as often as needed. They are sent with GET and POST.
 Or run `./limitproof` with no arguments and it asks for the values, including headers.
 This keeps tokens and passwords out of your shell history.
 
-Header values of 6 characters or more are replaced by `REDACTED` in server messages.
-Body values are not: check an error message before sharing it.
+Values you send in headers or in the body are replaced by `REDACTED` in server messages.
+Fields that look secret (password, token, key and similar) are hidden at any length, other
+values from 6 characters. A server that returns a transformed copy, such as a hash or
+base64, cannot be detected, so still check a message before sharing it.
 
 ## Try it locally
 
@@ -61,7 +63,7 @@ go run ./examples/testserver          # terminal 1
 - Only GET and POST are supported, not PUT, PATCH or DELETE.
 - Redirects are not followed. There are no retries, apart from what `net/http` does itself
   on a broken reused connection.
-- The first 300 bytes of an error response are shown. Check them before sharing a report.
+- Up to 300 characters of an error response are shown. Check them before sharing a report.
 
 ## License
 
