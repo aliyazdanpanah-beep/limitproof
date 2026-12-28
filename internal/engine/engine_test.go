@@ -248,3 +248,20 @@ func TestRateOutOfRange(t *testing.T) {
 		}
 	}
 }
+
+func TestTimingAndSize(t *testing.T) {
+	url := server(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/test")
+		w.Write([]byte("hello"))
+	})
+	cfg := config(url)
+	cfg.Requests, cfg.Concurrency = 2, 1
+	s := run(t, cfg)
+	if s[0].Bytes != 5 || s[0].ContentType != "text/test" || s[0].Timing.FirstByte < 20*time.Millisecond {
+		t.Fatalf("%+v", s[0])
+	}
+	if s[0].Timing.Reused || !s[1].Timing.Reused || s[0].Timing.Connect <= 0 {
+		t.Fatalf("connection timing: %+v %+v", s[0].Timing, s[1].Timing)
+	}
+}
