@@ -33,9 +33,9 @@ type redactor struct {
 	secrets []string // longest first
 }
 
-// newRedactor collects the secrets from the headers and from the body as the
-// user typed it.
-func newRedactor(header http.Header, body string) *redactor {
+// newRedactor collects the secrets from the headers, the query string and the
+// body as the user typed it.
+func newRedactor(header http.Header, body string, query url.Values) *redactor {
 	r := &redactor{}
 	for name, values := range header {
 		if name == "Content-Type" || name == "Accept" || name == "User-Agent" {
@@ -53,6 +53,13 @@ func newRedactor(header http.Header, body string) *redactor {
 					r.add(name, strings.TrimSpace(value))
 				}
 			}
+		}
+	}
+
+	// A server may also repeat what was sent in the query string.
+	for name, values := range query {
+		for _, v := range values {
+			r.add(name, v)
 		}
 	}
 

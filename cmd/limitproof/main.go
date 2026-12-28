@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -32,12 +33,13 @@ const (
 	maxMessage  = 300 // characters of a server message that are printed
 )
 
-const usage = `Usage: limitproof URL COUNT [BODY] [-H 'Name: value']... [--yes]
+const usage = `Usage: limitproof URL COUNT [BODY] [-H 'Name: value']... [--json FILE] [--yes]
 
 Sends COUNT requests to URL. Without BODY they are GET requests. With BODY
 they are POST requests: BODY can be JSON, or form fields written as
 name=value&name=value. Use '{}' for a POST that needs no data.
-COUNT is 1 to 5000. -H adds a header and can be repeated. --yes skips the permission question.
+COUNT is 1 to 5000. -H adds a header and can be repeated.
+--json also writes a detailed report to FILE. --yes skips the permission question.
 Run without arguments to be asked for the values.`
 
 func main() {
@@ -51,7 +53,7 @@ func main() {
 // run returns the exit code: 0 done, 2 wrong input, 3 internal error,
 // 4 not permitted, 130 interrupted.
 func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, out io.Writer) int {
-	args, headerLines, yes, ok := splitFlags(args)
+	args, headerLines, jsonPath, yes, ok := splitFlags(args)
 	if !ok {
 		fmt.Fprintln(out, usage)
 		return 2
@@ -138,6 +140,18 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		}
 	}
 
+	// Open the report first, so that a bad path fails before anything is sent.
+	// Only the owner can read it.
+	var reportFile *os.File
+	if jsonPath != "" {
+		reportFile, err = os.OpenFile(jsonPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		if err != nil {
+			fmt.Fprintln(out, "Error:", err)
+			return 3
+		}
+		defer reportFile.Close()
+	}
+
 	fmt.Fprintf(out, "\nSending %d %s requests...\n", count, method)
 	cfg := engine.Config{URL: args[0], Method: method, Requests: count,
 		Header: header, Concurrency: concurrency, Rate: rate, Timeout: timeout}
@@ -149,7 +163,19 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		fmt.Fprintln(out, "Error:", err)
 		return 3
 	}
-	report(out, method, count, result.Samples, newRedactor(header, typedBody))
+	hide := newRedactor(header, typedBody, target.Query())
+	report(out, method, count, result.Samples, hide)
+	if reportFile != nil {
+		set := settings{Method: method, URL: reportURL(target), Planned: count, Concurrency: concurrency, Rate: rate,
+			TimeoutMS: timeout.Milliseconds(), ContentType: contentType,
+			HeaderNames: slices.AppendSeq([]string{}, maps.Keys(header))}
+		slices.Sort(set.HeaderNames)
+		data := buildReport(set, result.Samples, ctx.Err() == nil && len(result.Samples) == count, hide)
+		if err := errors.Join(writeJSON(reportFile, data), reportFile.Close()); err != nil {
+			fmt.Fprintln(out, "Error: could not write the report:", err)
+			return 3
+		}
+	}
 	if ctx.Err() != nil {
 		fmt.Fprintln(out, "\nInterrupted: the results are partial.")
 		return 130
@@ -158,22 +184,28 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 }
 
 // splitFlags separates the flags from the positional values.
-func splitFlags(args []string) (values, headers []string, yes, ok bool) {
+func splitFlags(args []string) (values, headers []string, jsonPath string, yes, ok bool) {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--yes":
 			yes = true
 		case "-H", "--header":
 			if i+1 == len(args) {
-				return nil, nil, false, false
+				return nil, nil, "", false, false
 			}
 			i++
 			headers = append(headers, args[i])
+		case "--json":
+			if i+1 == len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+				return nil, nil, "", false, false
+			}
+			i++
+			jsonPath = args[i]
 		default:
 			values = append(values, args[i])
 		}
 	}
-	return values, headers, yes, true
+	return values, headers, jsonPath, yes, true
 }
 
 // parseHeaders reads "Name: value" lines. Errors give the position and never
