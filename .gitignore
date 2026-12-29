@@ -2,3 +2,7 @@
 /dist/
 *.test
 *.out
+
+# Test reports stay local; only the folder is in the repository.
+/output/*
+!/output/.gitkeep
