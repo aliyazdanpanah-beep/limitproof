@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -154,7 +155,14 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 	if method == http.MethodPost {
 		cfg.Body = []byte(body)
 	}
+	var done atomic.Int64
+	cfg.OnDone = func() { done.Add(1) }
+	stopProgress := func() {}
+	if isTerminal(out) {
+		stopProgress = startProgress(out, count, &done)
+	}
 	result, err := engine.Run(ctx, cfg)
+	stopProgress()
 	if err != nil && ctx.Err() == nil {
 		_ = reportFile.Close()
 		_ = os.Remove(reportFile.Name()) // do not leave an empty report
