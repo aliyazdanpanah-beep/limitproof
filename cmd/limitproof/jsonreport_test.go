@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestJSONReport(t *testing.T) {
@@ -22,18 +25,24 @@ func TestJSONReport(t *testing.T) {
 	}))
 	defer s.Close()
 
-	path := filepath.Join(t.TempDir(), "report.json")
+	outputDir = t.TempDir()
+	t.Cleanup(func() { outputDir = testOutput })
 	plain, _ := call(false, "", s.URL, "1")
 	hits.Store(0)
+	outputDir = t.TempDir() // keep only the next report
 	out, code := call(false, "", s.URL+"/x?token=query-s3cret", "20", "password=body-s3cret",
-		"-H", "Authorization: Bearer head-s3cret", "--json", path)
+		"-H", "Authorization: Bearer head-s3cret")
 	if code != 0 {
 		t.Fatalf("code %d\n%s", code, out)
 	}
 	if strings.Contains(out, "P99") || strings.Contains(plain, "P99") {
 		t.Error("the terminal output must stay a summary")
 	}
-	data, err := os.ReadFile(path)
+	files, err := filepath.Glob(filepath.Join(outputDir, "*-POST-x.json"))
+	if err != nil || len(files) != 1 || !strings.Contains(out, "Report: "+files[0]) {
+		t.Fatalf("report file: %v %v\n%s", files, err, out)
+	}
+	data, err := os.ReadFile(files[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,13 +81,38 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
-func TestJSONPathErrors(t *testing.T) {
-	for _, args := range [][]string{
-		{"http://localhost", "1", "--json"},
-		{"http://localhost", "1", "--json", filepath.Join(t.TempDir(), "missing", "r.json")},
-	} {
-		if out, code := call(false, "", args...); code == 0 {
-			t.Errorf("%v succeeded\n%s", args, out)
+func TestReportsAreNotOverwritten(t *testing.T) {
+	outputDir = filepath.Join(t.TempDir(), "output")
+	t.Cleanup(func() { outputDir = testOutput })
+	target, _ := url.Parse("http://localhost/api/v1/Auth/login?token=s3cret")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	var names []string
+	for range 2 {
+		f, err := createReport("GET", target, now)
+		if err != nil {
+			t.Fatal(err)
 		}
+		f.Close()
+		names = append(names, filepath.Base(f.Name()))
+	}
+	want := []string{"20260102-030405-GET-api-v1-auth-login.json", "20260102-030405-GET-api-v1-auth-login-2.json"}
+	if !slices.Equal(names, want) || slug("/") != "root" {
+		t.Fatal(names)
+	}
+}
+
+func TestUnwritableOutputSendsNothing(t *testing.T) {
+	var hits atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer s.Close()
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outputDir = filepath.Join(blocked, "output") // a file is in the way
+	t.Cleanup(func() { outputDir = testOutput })
+
+	if out, code := call(false, "", s.URL, "3"); code != 3 || hits.Load() != 0 {
+		t.Fatalf("code %d, hits %d\n%s", code, hits.Load(), out)
 	}
 }

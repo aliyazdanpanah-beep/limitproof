@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -184,4 +185,18 @@ func TestSecretOnTheCutIsNotPartlyPrinted(t *testing.T) {
 	if strings.Contains(out, "ABCDEF") {
 		t.Fatal(out)
 	}
+}
+
+var testOutput string
+
+// TestMain keeps the reports of the tests out of the source tree.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "limitproof")
+	if err != nil {
+		panic(err)
+	}
+	testOutput, outputDir = dir, dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }

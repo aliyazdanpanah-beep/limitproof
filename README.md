@@ -51,12 +51,12 @@ base64, cannot be detected, so still check a message before sharing it.
 
 ### JSON report
 
-The terminal shows a summary. Add `--json report.json` for the detailed data, described in
-[docs/json-report.md](docs/json-report.md).
+The terminal shows a progress bar and then a summary. The detailed data of every run is
+saved automatically in `output/`, under the folder you run the command from, for example
+`output/20261229-143015-GET-api-v1-users.json`. Git ignores these files. The fields are
+described in [docs/json-report.md](docs/json-report.md).
 
-```bash
-./limitproof http://127.0.0.1:8080 200 --json report.json
-```
+The file name contains the URL path. Delete reports you no longer need.
 
 ## Try it locally
 

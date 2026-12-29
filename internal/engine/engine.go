@@ -46,10 +46,13 @@ const (
 
 // Config describes one phase of a run. No zero value means "unlimited".
 type Config struct {
-	URL         string
-	Method      string // empty means GET
-	Header      http.Header
-	Body        []byte
+	URL    string
+	Method string // empty means GET
+	Header http.Header
+	Body   []byte
+	// OnDone, if set, is called after each request. Workers call it
+	// concurrently.
+	OnDone      func()
 	Phase       int
 	Requests    int
 	Concurrency int
@@ -156,6 +159,9 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		wg.Go(func() {
 			for j := range jobs {
 				samples[j.seq] = send(reqCtx, client, cfg, j)
+				if cfg.OnDone != nil {
+					cfg.OnDone()
+				}
 			}
 		})
 	}

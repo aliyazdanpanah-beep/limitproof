@@ -272,3 +272,13 @@ func TestTimingAndSize(t *testing.T) {
 		t.Fatalf("second connection should be reused: %+v", s[1].Timing)
 	}
 }
+
+func TestOnDone(t *testing.T) {
+	cfg := config(server(t, func(http.ResponseWriter, *http.Request) {}))
+	var done atomic.Int64
+	cfg.OnDone = func() { done.Add(1) }
+	run(t, cfg)
+	if done.Load() != int64(cfg.Requests) {
+		t.Fatalf("OnDone ran %d times", done.Load())
+	}
+}
