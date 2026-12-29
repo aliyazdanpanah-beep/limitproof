@@ -9,3 +9,6 @@ Fixed: request values could appear in server error messages, and an invalid rate
 off pacing.
 
 Added: `--json FILE` writes a detailed report for other programs.
+
+Changed: the JSON report is saved in `output/` on every run, replacing `--json`. Added a
+progress bar.

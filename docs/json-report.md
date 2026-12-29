@@ -1,10 +1,10 @@
 # JSON report (schema version 1)
 
 ```bash
-limitproof URL COUNT [BODY] [-H 'Name: value']... --json report.json
+limitproof URL COUNT [BODY] [-H 'Name: value']...   # writes output/<time>-<method>-<path>.json
 ```
 
-The file is created for the owner only (on Unix) and replaces an existing one. All durations
+Each run creates a new file, readable by the owner only (on Unix). All durations
 are in milliseconds. Percentages are 0 to 100.
 
 | Field | Meaning |
