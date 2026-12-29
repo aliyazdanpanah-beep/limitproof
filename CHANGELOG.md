@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 1.0.0 
 
 Sends GET requests, or POST requests with a JSON or form body, to one URL and reports the
 answers, including 429. Custom headers can be added for tokens and API keys.

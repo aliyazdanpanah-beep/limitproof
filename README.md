@@ -1,9 +1,17 @@
 # limitproof
 
-Give it an address and a number. It sends that many GET requests, or POST requests if you
-give a body, and shows what the server answered, including rate-limit errors.
+**Test HTTP API behavior under load. Understand rate limits. Inspect every response.**
 
-> Only test services that you own or have permission to test. POST requests may create real data.
+LimitProof is a lightweight HTTP API testing tool written in Go.
+It sends controlled concurrent requests to an endpoint and helps you
+inspect response statuses, rate-limit behavior, request latency,
+network errors, and server responses.
+
+It also generates a detailed JSON report for every run, making it
+easier to analyze API behavior and investigate rate-limiting issues.
+
+> Only test services that you own or have permission to test.
+> POST requests may create real data.
 
 ## Build
 
@@ -15,23 +23,53 @@ go build ./cmd/limitproof
 
 ## Use
 
-```bash
-./limitproof https://api.example.com/path 1000
-```
+LimitProof provides two ways to run API tests: **command-line mode** and **interactive mode**.
 
-The third value is an optional body, and it decides the method:
+### 1. Interactive mode
 
-| Body | Method |
-|---|---|
-| none | GET |
-| `{}`, other JSON, or `name=value&name=value` | POST |
-
-A form value cannot contain `&`, and file uploads are not supported.
+Run the program without arguments:
 
 ```bash
-./limitproof http://127.0.0.1:8000/login 100 '{"username":"test","password":"test"}'
-./limitproof http://127.0.0.1:8000/token 100 'username=test&password=test'
+go run ./cmd/limitproof
 ```
+
+LimitProof will guide you through entering the target URL, request count, optional body, and custom headers. Leave the body empty to send GET requests; entering a body sends POST requests.
+
+Interactive mode is useful when you don't want credentials or tokens included in your shell command history.
+
+### 2. Command-line mode
+
+Pass the target URL and request count as arguments:
+
+```bash
+go run ./cmd/limitproof https://api.example.com/path 1000
+```
+
+You can optionally provide a request body. Providing a body automatically switches the method from GET to POST.
+
+```bash
+# GET request
+go run ./cmd/limitproof http://localhost:8000/users 100
+
+# POST with JSON
+go run ./cmd/limitproof http://localhost:8000/login 100 '{"username":"test","password":"1234"}'
+
+# POST with form data
+go run ./cmd/limitproof http://localhost:8000/login 100 'username=test&password=1234'
+```
+
+Use `-H` or `--header` to add custom headers. Multiple headers are supported.
+
+```bash
+go run ./cmd/limitproof http://localhost:8000/me 100 -H 'Authorization: Bearer TOKEN'
+```
+
+
+### Output
+
+LimitProof displays a progress bar when running in a terminal and saves a detailed JSON report in the `output/` directory.
+
+For non-interactive runs against non-local targets, use `--yes` to skip the permission confirmation prompt. This option does not verify authorization.
 
 ### Tokens and API keys
 
