@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -26,7 +27,11 @@ const (
 
 // secretNames mark a field or header whose value is hidden at any length.
 var secretNames = []string{"pass", "pwd", "secret", "token", "key", "auth", "cookie",
-	"session", "credential", "signature", "otp", "pin", "cvv", "card"}
+	"session", "credential", "signature", "otp", "pin", "cvv", "card", "code", "رمز", "کلمه", "توکن", "گذر"}
+
+// minPartial is how much of a long secret is hidden when a server repeats only
+// its beginning.
+const minPartial = 8
 
 // redactor removes the values the user sent from text that a server returned.
 type redactor struct {
@@ -35,14 +40,26 @@ type redactor struct {
 
 // newRedactor collects the secrets from the headers, the query string and the
 // body as the user typed it.
-func newRedactor(header http.Header, body string, query url.Values) *redactor {
+func newRedactor(header http.Header, body string, query url.Values, user *url.Userinfo) *redactor {
 	r := &redactor{}
+	// user:password in the URL is sent as Basic authorization.
+	if user != nil {
+		password, _ := user.Password()
+		r.addBasic(user.Username(), password)
+	}
 	for name, values := range header {
 		if name == "Content-Type" || name == "Accept" || name == "User-Agent" {
 			continue
 		}
 		for _, v := range values {
 			r.add(name, v)
+			// A server may repeat the decoded password of Basic authorization.
+			if scheme, encoded, _ := strings.Cut(v, " "); strings.EqualFold(scheme, "Basic") {
+				if data, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+					user, password, _ := strings.Cut(string(data), ":")
+					r.addBasic(user, password)
+				}
+			}
 			// Also the token without its scheme, and each cookie value.
 			if _, token, found := strings.Cut(v, " "); found {
 				r.add(name, token)
@@ -77,10 +94,21 @@ func newRedactor(header http.Header, body string, query url.Values) *redactor {
 	return r
 }
 
+func (r *redactor) addBasic(user, password string) {
+	r.add("password", password)
+	if password != "" {
+		r.add("authorization", base64.StdEncoding.EncodeToString([]byte(user+":"+password)))
+	}
+}
+
+func isSecretName(name string) bool {
+	name = strings.ToLower(name)
+	return slices.ContainsFunc(secretNames, func(w string) bool { return strings.Contains(name, w) })
+}
+
 // add records value, together with the escaped forms a server may echo.
 func (r *redactor) add(name, value string) {
-	lower := strings.ToLower(name)
-	secret := slices.ContainsFunc(secretNames, func(w string) bool { return strings.Contains(lower, w) })
+	secret := isSecretName(name)
 	if value == "" || (!secret && utf8.RuneCountInString(value) < minPlain) {
 		return
 	}
@@ -142,18 +170,19 @@ func (r *redactor) redactValue(v any, changed *bool) any {
 
 // redactText replaces every secret in one pass, longest first.
 func (r *redactor) redactText(text string) string {
+	// Invisible characters are removed first, or they could split a secret
+	// here and be dropped later.
+	text = strings.Map(func(c rune) rune {
+		if unicode.IsSpace(c) || unicode.IsPrint(c) {
+			return c
+		}
+		return -1
+	}, text)
 	var out strings.Builder
 	for i := 0; i < len(text); {
-		found := ""
-		for _, s := range r.secrets {
-			if strings.HasPrefix(text[i:], s) && (len(s) >= minAnywhere || standsAlone(text, i, i+len(s))) {
-				found = s
-				break
-			}
-		}
-		if found != "" {
+		if n := r.match(text, i); n > 0 {
 			out.WriteString(mask)
-			i += len(found)
+			i += n
 			continue
 		}
 		_, size := utf8.DecodeRuneInString(text[i:])
@@ -161,6 +190,33 @@ func (r *redactor) redactText(text string) string {
 		i += size
 	}
 	return out.String()
+}
+
+// match returns how many bytes of a secret start at text[i:]. Case is ignored.
+func (r *redactor) match(text string, i int) int {
+	for _, s := range r.secrets {
+		n := 0
+		for n < len(s) && i+n < len(text) && lower(text[i+n]) == lower(s[n]) {
+			n++
+		}
+		switch {
+		case n == len(s) && (n >= minAnywhere || standsAlone(text, i, i+n)):
+			return n
+		case n >= minPartial && len(s) >= 12:
+			for n < len(s) && !utf8.RuneStart(s[n]) {
+				n-- // do not cut a character in half
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+func lower(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + 'a' - 'A'
+	}
+	return b
 }
 
 // standsAlone reports that text[from:to] is not part of a longer word.
@@ -205,6 +261,9 @@ func walk(name string, v any, add func(name, value string)) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, child := range x {
+			if isSecretName(name) {
+				add(name, k)
+			}
 			walk(name+"."+k, child, add)
 		}
 	case []any:

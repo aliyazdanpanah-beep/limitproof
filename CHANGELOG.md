@@ -12,3 +12,7 @@ Added: `--json FILE` writes a detailed report for other programs.
 
 Changed: the JSON report is saved in `output/` on every run, replacing `--json`. Added a
 progress bar.
+
+Fixed data leaks: the JSON report (now schema version 2) holds no server message text,
+secrets in URL paths are hidden, reports are ignored by git from any folder, and more copies
+of sent secrets are redacted in the terminal.
