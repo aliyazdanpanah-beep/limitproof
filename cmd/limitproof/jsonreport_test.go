@@ -146,3 +146,20 @@ func TestReportHasNoServerText(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestNewOutputFolderIgnoresItself(t *testing.T) {
+	outputDir = filepath.Join(t.TempDir(), "output")
+	t.Cleanup(func() { outputDir = testOutput })
+	target, err := url.Parse("http://localhost/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := createReport("GET", target, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if data, err := os.ReadFile(filepath.Join(outputDir, ".gitignore")); err != nil || string(data) != "*\n" {
+		t.Fatal(string(data), err)
+	}
+}

@@ -18,8 +18,16 @@ var outputDir = "output"
 // createReport creates a new, uniquely named report file. An earlier report is
 // never overwritten. Only the owner can read the file.
 func createReport(method string, target *url.URL, now time.Time) (*os.File, error) {
+	_, statErr := os.Stat(outputDir)
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create the output folder: %w", err)
+	}
+	// A new folder ignores itself, so reports cannot be committed by accident
+	// wherever the tool is run.
+	if errors.Is(statErr, fs.ErrNotExist) {
+		if err := os.WriteFile(filepath.Join(outputDir, ".gitignore"), []byte("*\n"), 0o644); err != nil {
+			return nil, fmt.Errorf("protect the output folder: %w", err)
+		}
 	}
 	base := now.Format("20060102-150405") + "-" + method + "-" + slug(safePath(target.Path))
 	for n := 1; ; n++ {
