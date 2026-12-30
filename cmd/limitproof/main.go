@@ -169,7 +169,7 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		fmt.Fprintln(out, "Error:", err)
 		return 3
 	}
-	hide := newRedactor(header, typedBody, target.Query())
+	hide := newRedactor(header, typedBody, target.Query(), target.User)
 	report(out, method, count, result.Samples, hide)
 	set := settings{Method: method, URL: reportURL(target), Planned: count, Concurrency: concurrency, Rate: rate,
 		TimeoutMS: timeout.Milliseconds(), ContentType: contentType,

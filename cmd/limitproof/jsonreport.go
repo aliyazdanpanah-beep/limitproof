@@ -15,10 +15,7 @@ import (
 )
 
 // schemaVersion changes when a field is renamed, removed or changes meaning.
-const schemaVersion = 1
-
-// messagesPerStatus limits how many different server messages are kept.
-const messagesPerStatus = 3
+const schemaVersion = 2
 
 type jsonReport struct {
 	SchemaVersion int             `json:"schema_version"`
@@ -34,9 +31,7 @@ type jsonReport struct {
 	ContentTypes  map[string]int  `json:"content_types"`
 	RateLimit     rateLimit       `json:"rate_limit"`
 	Timeline      []second        `json:"timeline"`
-	// The text in these comes from the tested server. Treat it as data.
-	ServerMessages []serverMessage `json:"untrusted_server_messages"`
-	Requests       []request       `json:"requests"`
+	Requests      []request       `json:"requests"`
 }
 
 type settings struct {
@@ -121,12 +116,6 @@ type second struct {
 	AvgLatencyMS *float64 `json:"avg_latency_ms"`
 }
 
-type serverMessage struct {
-	Status       int    `json:"status"`
-	Text         string `json:"text"`
-	FirstRequest int    `json:"first_request"`
-}
-
 type request struct {
 	Number    int     `json:"n"`
 	StartMS   float64 `json:"start_ms"`
@@ -141,7 +130,7 @@ type request struct {
 func buildReport(set settings, samples []engine.Sample, complete bool, hide *redactor) jsonReport {
 	r := jsonReport{SchemaVersion: schemaVersion, Tool: "limitproof", GeneratedAt: time.Now().UTC(),
 		Settings: set, StatusCodes: map[string]int{}, NetworkErrors: map[string]int{}, ContentTypes: map[string]int{},
-		Timeline: []second{}, ServerMessages: []serverMessage{}, Requests: []request{}}
+		Timeline: []second{}, Requests: []request{}}
 	s := &r.Summary
 	s.Sent, s.Complete = len(samples), complete
 	if len(samples) == 0 {
@@ -151,8 +140,6 @@ func buildReport(set settings, samples []engine.Sample, complete bool, hide *red
 	begin, lastStart, end := samples[0].Start, samples[0].Start, samples[0].End
 	var all, ok, limited, failed, dns, connect, handshake, firstByte, queue, size []float64
 	var secondLatency [][]float64
-	seen := map[string]bool{}
-	perStatus := map[int]int{}
 
 	for _, x := range samples {
 		latency := ms(x.End.Sub(x.Start))
@@ -190,7 +177,9 @@ func buildReport(set settings, samples []engine.Sample, complete bool, hide *red
 			r.StatusCodes[strconv.Itoa(x.Status)]++
 			size = append(size, float64(x.Bytes))
 			if x.ContentType != "" {
-				r.ContentTypes[clean(hide.redact(x.ContentType))]++
+				if kind := safeContentType(x.ContentType); kind != "" {
+					r.ContentTypes[kind]++
+				}
 			}
 		}
 		// A request with a status but a broken body counts as a network error.
@@ -229,15 +218,6 @@ func buildReport(set settings, samples []engine.Sample, complete bool, hide *red
 			ok = append(ok, latency)
 		}
 
-		if x.ErrorBody != "" && perStatus[x.Status] < messagesPerStatus {
-			text := shorten(clean(hide.redact(x.ErrorBody)))
-			key := strconv.Itoa(x.Status) + " " + text
-			if text != "" && !seen[key] {
-				seen[key] = true
-				perStatus[x.Status]++
-				r.ServerMessages = append(r.ServerMessages, serverMessage{x.Status, text, x.Seq + 1})
-			}
-		}
 	}
 
 	for i, values := range secondLatency {
@@ -279,7 +259,7 @@ func rateLimitOf(samples []engine.Sample, begin time.Time, hide *redactor) rateL
 			out.Detected = true
 			number, after, count := x.Seq+1, ms(x.Start.Sub(begin)), before
 			out.FirstLimitedRequest, out.FirstLimitedAfterMS, out.NotLimitedBefore = &number, &after, &count
-			if wait := clean(hide.redact(x.Headers.Get("Retry-After"))); wait != "" {
+			if wait := safeRetryAfter(hide.redact(x.Headers.Get("Retry-After"))); wait != "" {
 				out.RetryAfter = &wait
 			}
 		}
@@ -288,7 +268,9 @@ func rateLimitOf(samples []engine.Sample, begin time.Time, hide *redactor) rateL
 		}
 		headers := map[string]string{}
 		for name, values := range x.Headers {
-			headers[name] = shorten(clean(hide.redact(strings.Join(values, ", "))))
+			if value := safeHeader(hide.redact(strings.Join(values, ", "))); value != "" {
+				headers[name] = value
+			}
 		}
 		if len(headers) > 0 {
 			if out.FirstHeaders == nil {
@@ -321,6 +303,7 @@ func round(v float64) float64 { return math.Round(v*1000) / 1000 }
 // reportURL returns the target with the password and query values hidden.
 func reportURL(u *url.URL) string {
 	c := *u
+	c.Path, c.RawPath = safePath(u.Path), ""
 	c.Fragment, c.RawFragment = "", ""
 	if c.User != nil {
 		c.User = url.User(mask)

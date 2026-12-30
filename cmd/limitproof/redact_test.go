@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestBodyValuesAreNotPrinted(t *testing.T) {
 }
 
 func TestRedactor(t *testing.T) {
-	r := newRedactor(http.Header{"Cookie": {"sid=zz99"}}, `{"password":"1","name":"ali"}`, nil)
+	r := newRedactor(http.Header{"Cookie": {"sid=zz99"}}, `{"password":"1","name":"ali"}`, nil, nil)
 	for in, want := range map[string]string{
 		"limit is 15 per 10s for ali": "limit is 15 per 10s for ali",
 		"bad password 1.":             "bad password REDACTED.",
@@ -49,9 +50,33 @@ func TestRedactor(t *testing.T) {
 			t.Errorf("redact(%q) = %q, want %q", in, got, want)
 		}
 	}
-	long := newRedactor(nil, `{"password":"hunter2pass"}`, nil)
+	long := newRedactor(nil, `{"password":"hunter2pass"}`, nil, nil)
 	cut := strings.Repeat(" ", engine.ErrorBodyBytes-5) + "hunte"
 	if strings.Contains(long.redact(cut), "hunte") {
 		t.Error("a partial secret at the end of a cut body was kept")
+	}
+}
+
+func TestRedactsIndirectCopies(t *testing.T) {
+	user := url.UserPassword("admin", "Basic-Pw-9")
+	for _, tt := range []struct {
+		header http.Header
+		body   string
+		reply  string
+		secret string
+	}{
+		{nil, "", "bad password Basic-Pw-9", "Basic-Pw-9"},
+		{http.Header{"Authorization": {"Basic YWxpOlN1cDNyUGFzcw=="}}, "", "bad password Sup3rPass", "Sup3rPass"},
+		{http.Header{"Authorization": {"Bearer abcdefghijklmnopqrstuvwxyz"}}, "", "token abcdefghij... is invalid", "abcdefgh"},
+		{nil, `{"email":"ali@example.com"}`, "no user ALI@EXAMPLE.COM", "EXAMPLE"},
+		{nil, `{"code":"48213"}`, "wrong code 48213", "48213"},
+		{nil, `{"رمز":"4821"}`, "wrong 4821", "4821"},
+		{nil, `{"tokens":{"sk-live-998877":true}}`, "unknown sk-live-998877", "998877"},
+		{nil, `{"password":"hunter2pass"}`, "bad hunter\u200b2pass", "2pass"},
+	} {
+		got := newRedactor(tt.header, tt.body, nil, user).redact(tt.reply)
+		if strings.Contains(got, tt.secret) {
+			t.Errorf("%q still shows %q: %q", tt.reply, tt.secret, got)
+		}
 	}
 }

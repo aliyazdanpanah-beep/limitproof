@@ -54,7 +54,7 @@ func TestJSONReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := r.Summary
-	if r.SchemaVersion != 1 || r.Settings.Method != "POST" || !m.Complete || m.Sent != 20 || m.Success != 5 ||
+	if r.SchemaVersion != 2 || r.Settings.Method != "POST" || !m.Complete || m.Sent != 20 || m.Success != 5 ||
 		m.RateLimited != 15 || *m.SuccessPercent != 25 || *m.LimitedPercent != 75 || *m.ErrorPercent != 0 {
 		t.Fatalf("%+v", m)
 	}
@@ -62,7 +62,7 @@ func TestJSONReport(t *testing.T) {
 		t.Fatalf("%+v", r.RateLimit)
 	}
 	if len(r.Requests) != 20 || r.StatusCodes["429"] != 15 || r.Latency.Success.Count != 5 ||
-		r.Latency.HTTPErrors != nil || len(r.ServerMessages) != 1 {
+		r.Latency.HTTPErrors != nil || strings.Contains(string(data), "slow down") {
 		t.Fatalf("%s", data)
 	}
 }
@@ -114,5 +114,52 @@ func TestUnwritableOutputSendsNothing(t *testing.T) {
 
 	if out, code := call(false, "", s.URL, "3"); code != 3 || hits.Load() != 0 {
 		t.Fatalf("code %d, hits %d\n%s", code, hits.Load(), out)
+	}
+}
+
+func TestReportHasNoServerText(t *testing.T) {
+	outputDir = t.TempDir()
+	t.Cleanup(func() { outputDir = testOutput })
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; note=LEAK-param")
+		w.Header().Set("Retry-After", "LEAK-retry")
+		w.Header().Set("RateLimit-Limit", "LEAK-header")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"access_token":"LEAK-body","db":"postgres://u:p@db/x"}`))
+	}))
+	defer s.Close()
+
+	out, _ := call(false, "", s.URL, "3")
+	files, err := filepath.Glob(filepath.Join(outputDir, "*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "LEAK") || strings.Contains(string(data), "postgres") {
+		t.Fatalf("server text reached the report:\n%s", data)
+	}
+	// The user still sees the message in the terminal.
+	if !strings.Contains(out, "server says:") || !strings.Contains(out, "LEAK-body") {
+		t.Fatal(out)
+	}
+}
+
+func TestNewOutputFolderIgnoresItself(t *testing.T) {
+	outputDir = filepath.Join(t.TempDir(), "output")
+	t.Cleanup(func() { outputDir = testOutput })
+	target, err := url.Parse("http://localhost/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := createReport("GET", target, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if data, err := os.ReadFile(filepath.Join(outputDir, ".gitignore")); err != nil || string(data) != "*\n" {
+		t.Fatal(string(data), err)
 	}
 }

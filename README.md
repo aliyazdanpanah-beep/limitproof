@@ -115,4 +115,3 @@ go run ./examples/testserver          # terminal 1
 ## License
 
 MIT
-
