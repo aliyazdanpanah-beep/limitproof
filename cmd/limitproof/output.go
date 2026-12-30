@@ -21,7 +21,7 @@ func createReport(method string, target *url.URL, now time.Time) (*os.File, erro
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create the output folder: %w", err)
 	}
-	base := now.Format("20060102-150405") + "-" + method + "-" + slug(target.Path)
+	base := now.Format("20060102-150405") + "-" + method + "-" + slug(safePath(target.Path))
 	for n := 1; ; n++ {
 		name := base + ".json"
 		if n > 1 {
