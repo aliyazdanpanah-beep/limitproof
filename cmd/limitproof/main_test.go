@@ -58,7 +58,7 @@ func TestServerErrorsDoNotStopTheRun(t *testing.T) {
 	}))
 	defer s.Close()
 	// Also covers asking for the values.
-	out, code := call(true, s.URL+"\n30\n\n\n")
+	out, code := call(true, s.URL+"\n30\n\n\n\n")
 	if code != 0 || hits != 30 {
 		t.Fatalf("code %d, hits %d\n%s", code, hits, out)
 	}
@@ -79,6 +79,11 @@ func TestRefusalsAndBadInput(t *testing.T) {
 		{2, false, "", []string{"http://localhost", "5001"}},
 		{2, false, "", []string{"http://localhost", "1", "{name:ali}"}},
 		{2, false, "", []string{"http://localhost", "1", "-H"}},
+		{2, false, "", []string{"http://localhost", "1", "-X"}},
+		{2, false, "", []string{"http://localhost", "1", "-X", "PATCH"}},
+		{2, false, "", []string{"http://localhost", "1", "-XDELETE"}},
+		{2, false, "", []string{"http://localhost", "1", "--method=PUT"}},
+		{2, false, "", []string{"http://localhost", "1", "{}", "-X", "GET"}},
 		{2, false, "", []string{"http://localhost", "1", "-H", "no-colon"}},
 		{2, false, "", []string{"http://localhost", "1", "-H", "Bad Name: x"}},
 	} {
@@ -142,6 +147,51 @@ func TestMethodFollowsBody(t *testing.T) {
 	}
 }
 
+func TestExplicitMethod(t *testing.T) {
+	var mu sync.Mutex
+	var got map[string]int
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		got[r.Method+" "+string(data)]++
+	}))
+	defer s.Close()
+
+	for _, tt := range []struct {
+		terminal bool
+		input    string
+		args     []string
+		want     string
+	}{
+		{args: []string{s.URL, "3", "-X", "GET"}, want: "GET "},
+		{args: []string{s.URL, "3", "-X", "POST"}, want: "POST "},
+		{args: []string{s.URL, "3", `{"a":1}`, "-X", "PUT"}, want: `PUT {"a":1}`},
+		{args: []string{s.URL, "3", "--method", "put", "a=1"}, want: "PUT a=1"},
+		{args: []string{s.URL, "3", "-X", "DELETE"}, want: "DELETE "},
+		{args: []string{s.URL, "3", "-X", "DELETE", `{"id":1}`}, want: `DELETE {"id":1}`},
+		// Typed at the prompts.
+		{terminal: true, input: s.URL + "\n3\ndelete\n\n\n", want: "DELETE "},
+		{terminal: true, input: s.URL + "\n3\nPUT\n{}\n\n", want: "PUT {}"},
+		{terminal: true, input: s.URL + "\n3\nGET\n\n", want: "GET "},
+	} {
+		got = map[string]int{}
+		out, code := call(tt.terminal, tt.input, tt.args...)
+		if code != 0 || len(got) != 1 || got[tt.want] != 3 {
+			t.Errorf("%q %q: code %d, got %v\n%s", tt.args, tt.input, code, got, out)
+		}
+	}
+}
+
+func TestPermissionQuestionWarnsAboutData(t *testing.T) {
+	for method, want := range map[string]string{"PUT": "overwrite real data", "DELETE": "delete real data"} {
+		out, code := call(true, "n\n", "http://example.invalid", "1", "-X", method)
+		if code != 4 || !strings.Contains(out, want) {
+			t.Errorf("%s: code %d\n%s", method, code, out)
+		}
+	}
+}
+
 func TestHeaders(t *testing.T) {
 	var mu sync.Mutex
 	good := 0
@@ -156,7 +206,7 @@ func TestHeaders(t *testing.T) {
 
 	// GET with flags, then POST with headers typed at the prompts.
 	out1, code1 := call(false, "", s.URL, "3", "-H", "Authorization: Bearer abc:def", "--header", "X-API-Key: k1")
-	out2, code2 := call(true, s.URL+"\n3\n{}\nAuthorization: Bearer abc:def\nX-API-Key: k1\n\n")
+	out2, code2 := call(true, s.URL+"\n3\n\n{}\nAuthorization: Bearer abc:def\nX-API-Key: k1\n\n")
 	if code1 != 0 || code2 != 0 || good != 6 {
 		t.Fatalf("codes %d %d, good %d\n%s%s", code1, code2, good, out1, out2)
 	}

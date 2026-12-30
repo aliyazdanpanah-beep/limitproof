@@ -11,7 +11,7 @@ It also generates a detailed JSON report for every run, making it
 easier to analyze API behavior and investigate rate-limiting issues.
 
 > Only test services that you own or have permission to test.
-> POST requests may create real data.
+> POST, PUT and DELETE requests may create, change or delete real data.
 
 ## Build
 
@@ -33,7 +33,7 @@ Run the program without arguments:
 go run ./cmd/limitproof
 ```
 
-LimitProof will guide you through entering the target URL, request count, optional body, and custom headers. Leave the body empty to send GET requests; entering a body sends POST requests.
+LimitProof will guide you through entering the target URL, request count, method, body, and custom headers. Leave the method empty to send GET without a body and POST with one.
 
 Interactive mode is useful when you don't want credentials or tokens included in your shell command history.
 
@@ -45,7 +45,7 @@ Pass the target URL and request count as arguments:
 go run ./cmd/limitproof https://api.example.com/path 1000
 ```
 
-You can optionally provide a request body. Providing a body automatically switches the method from GET to POST.
+You can optionally provide a request body. Providing a body automatically switches the method from GET to POST. Use `-X` or `--method` to choose `GET`, `POST`, `PUT` or `DELETE`; `GET` takes no body.
 
 ```bash
 # GET request
@@ -56,6 +56,12 @@ go run ./cmd/limitproof http://localhost:8000/login 100 '{"username":"test","pas
 
 # POST with form data
 go run ./cmd/limitproof http://localhost:8000/login 100 'username=test&password=1234'
+
+# PUT
+go run ./cmd/limitproof http://localhost:8000/users/1 100 '{"name":"ali"}' -X PUT
+
+# DELETE
+go run ./cmd/limitproof http://localhost:8000/users/1 100 -X DELETE
 ```
 
 Use `-H` or `--header` to add custom headers. Multiple headers are supported.
@@ -73,7 +79,7 @@ For non-interactive runs against non-local targets, use `--yes` to skip the perm
 
 ### Tokens and API keys
 
-Add headers with `-H`, as often as needed. They are sent with GET and POST.
+Add headers with `-H`, as often as needed. They are sent with every method.
 
 ```bash
 ./limitproof http://127.0.0.1:8000/me 100 -H 'Authorization: Bearer TOKEN' -H 'X-API-Key: KEY'
@@ -107,7 +113,7 @@ go run ./examples/testserver          # terminal 1
 
 - 1 to 5000 requests per run. All of them are sent, even if the server keeps failing.
 - At most 10 in flight and 50 started per second, with a 5 second timeout.
-- Only GET and POST are supported, not PUT, PATCH or DELETE.
+- GET, POST, PUT and DELETE are supported, not PATCH.
 - Redirects are not followed. There are no retries, apart from what `net/http` does itself
   on a broken reused connection.
 - Up to 300 characters of an error response are shown. Check them before sharing a report.
