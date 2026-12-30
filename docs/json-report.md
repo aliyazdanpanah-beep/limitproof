@@ -1,4 +1,4 @@
-# JSON report (schema version 1)
+# JSON report (schema version 2)
 
 ```bash
 limitproof URL COUNT [BODY] [-X METHOD] [-H 'Name: value']...   # writes output/<time>-<method>-<path>.json
