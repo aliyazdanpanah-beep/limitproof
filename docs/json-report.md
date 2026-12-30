@@ -1,7 +1,7 @@
-# JSON report (schema version 1)
+# JSON report (schema version 2)
 
 ```bash
-limitproof URL COUNT [BODY] [-H 'Name: value']...   # writes output/<time>-<method>-<path>.json
+limitproof URL COUNT [BODY] [-X METHOD] [-H 'Name: value']...   # writes output/<time>-<method>-<path>.json
 ```
 
 Each run creates a new file, readable by the owner only (on Unix). All durations

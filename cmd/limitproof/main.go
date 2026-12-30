@@ -1,5 +1,5 @@
-// Command limitproof sends a number of GET or POST requests to an address and
-// reports what the server answered, including its rate-limit errors.
+// Command limitproof sends a number of GET, POST, PUT or DELETE requests to an
+// address and reports what the server answered, including its rate-limit errors.
 package main
 
 import (
@@ -34,11 +34,12 @@ const (
 	maxMessage  = 300 // characters of a server message that are printed
 )
 
-const usage = `Usage: limitproof URL COUNT [BODY] [-H 'Name: value']... [--yes]
+const usage = `Usage: limitproof URL COUNT [BODY] [-X METHOD] [-H 'Name: value']... [--yes]
 
-Sends COUNT requests to URL. Without BODY they are GET requests. With BODY
-they are POST requests: BODY can be JSON, or form fields written as
-name=value&name=value. Use '{}' for a POST that needs no data.
+Sends COUNT requests to URL. Without -X they are GET requests, or POST
+requests when there is a BODY. -X (or --method) chooses GET, POST, PUT or
+DELETE. BODY can be JSON, or form fields written as name=value&name=value.
+GET takes no BODY.
 COUNT is 1 to 5000. -H adds a header and can be repeated.
 A detailed JSON report of every run is saved in the output folder. --yes skips the permission question.
 Run without arguments to be asked for the values.`
@@ -51,10 +52,19 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], bufio.NewReader(os.Stdin), terminal, os.Stdout))
 }
 
+var methods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete}
+
+// dataWarnings is added to the permission question.
+var dataWarnings = map[string]string{
+	http.MethodPost:   " POST requests may create real data.",
+	http.MethodPut:    " PUT requests may overwrite real data.",
+	http.MethodDelete: " DELETE requests may delete real data.",
+}
+
 // run returns the exit code: 0 done, 2 wrong input, 3 internal error,
 // 4 not permitted, 130 interrupted.
 func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, out io.Writer) int {
-	args, headerLines, yes, ok := splitFlags(args)
+	args, headerLines, method, yes, ok := splitFlags(args)
 	if !ok {
 		fmt.Fprintln(out, usage)
 		return 2
@@ -76,7 +86,13 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		}
 	}
 	if len(args) == 0 && terminal {
-		args = []string{ask("URL: "), ask("Number of requests: "), ask("Body for POST, JSON or name=value&name=value (Enter to send GET): ")}
+		args = []string{ask("URL: "), ask("Number of requests: ")}
+		if method == "" {
+			method = ask("Method, GET, POST, PUT or DELETE (Enter: GET without a body, POST with one): ")
+		}
+		if !strings.EqualFold(method, http.MethodGet) {
+			args = append(args, ask("Body, JSON or name=value&name=value (Enter for none): "))
+		}
 		for ctx.Err() == nil {
 			line := ask("Header, 'Name: value' (Enter to finish): ")
 			if line == "" {
@@ -104,15 +120,31 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		return 2
 	}
 
-	method, body, contentType := http.MethodGet, "", ""
+	method = strings.ToUpper(method)
+	if method != "" && !slices.Contains(methods, method) {
+		fmt.Fprintln(out, "Error: the method must be GET, POST, PUT or DELETE")
+		return 2
+	}
+	body, contentType := "", ""
 	typedBody := "" // before form encoding, for redaction
 	if len(args) == 3 && args[2] != "" {
-		method, typedBody = http.MethodPost, args[2]
+		if method == http.MethodGet {
+			fmt.Fprintln(out, "Error: GET takes no body")
+			return 2
+		}
+		if method == "" {
+			method = http.MethodPost
+		}
+		typedBody = args[2]
 		if body, contentType, ok = encodeBody(args[2]); !ok {
 			// The body is not echoed: it may contain a password.
 			fmt.Fprintln(out, `Error: the body must be JSON, such as '{"name":"ali"}', or form fields, such as 'username=ali&password=1234'`)
 			return 2
 		}
+	}
+
+	if method == "" {
+		method = http.MethodGet
 	}
 
 	header, err := parseHeaders(headerLines)
@@ -127,10 +159,7 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 	if !yes && !loopback(target) {
 		ok = false
 		if terminal {
-			warning := ""
-			if method == http.MethodPost {
-				warning = " POST requests may create real data."
-			}
+			warning := dataWarnings[method]
 			answer := ask(fmt.Sprintf("This sends %d %s requests to %s.%s\n"+
 				"Do you own this service or have permission to test it? [y/N] ", count, method, target.Host, warning))
 			ok = strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")
@@ -152,7 +181,7 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 	fmt.Fprintf(out, "\nSending %d %s requests...\n", count, method)
 	cfg := engine.Config{URL: args[0], Method: method, Requests: count,
 		Header: header, Concurrency: concurrency, Rate: rate, Timeout: timeout}
-	if method == http.MethodPost {
+	if body != "" {
 		cfg.Body = []byte(body)
 	}
 	var done atomic.Int64
@@ -189,22 +218,32 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 }
 
 // splitFlags separates the flags from the positional values.
-func splitFlags(args []string) (values, headers []string, yes, ok bool) {
+func splitFlags(args []string) (values, headers []string, method string, yes, ok bool) {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--yes":
 			yes = true
 		case "-H", "--header":
 			if i+1 == len(args) {
-				return nil, nil, false, false
+				return nil, nil, "", false, false
 			}
 			i++
 			headers = append(headers, args[i])
+		case "-X", "--method":
+			if i+1 == len(args) || args[i+1] == "" {
+				return nil, nil, "", false, false
+			}
+			i++
+			method = args[i]
 		default:
+			// "-XPUT" or "--method=PUT" must not be sent as a POST body.
+			if strings.HasPrefix(args[i], "-X") || strings.HasPrefix(args[i], "--method") {
+				return nil, nil, "", false, false
+			}
 			values = append(values, args[i])
 		}
 	}
-	return values, headers, yes, true
+	return values, headers, method, yes, true
 }
 
 // parseHeaders reads "Name: value" lines. Errors give the position and never

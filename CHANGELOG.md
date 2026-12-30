@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0
+
+Added: PUT and DELETE requests, chosen with `-X` or `--method`. Without it, the method still
+follows the body (GET or POST).
+
+Changed: interactive mode also asks for the method.
+
 ## 1.0.0 
 
 Sends GET requests, or POST requests with a JSON or form body, to one URL and reports the
