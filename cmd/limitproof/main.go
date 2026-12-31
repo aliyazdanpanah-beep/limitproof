@@ -42,7 +42,9 @@ DELETE. BODY can be JSON, or form fields written as name=value&name=value.
 GET takes no BODY.
 COUNT is 1 to 5000. -H adds a header and can be repeated.
 A detailed JSON report of every run is saved in the output folder. --yes skips the permission question.
-Run without arguments to be asked for the values.`
+Run without arguments to be asked for the values.
+
+limitproof --ai-setup adds AI services to .env for analyzing reports.`
 
 func main() {
 	info, err := os.Stdin.Stat()
@@ -64,26 +66,19 @@ var dataWarnings = map[string]string{
 // run returns the exit code: 0 done, 2 wrong input, 3 internal error,
 // 4 not permitted, 130 interrupted.
 func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, out io.Writer) int {
+	ask := asker(ctx, in, out)
+	if len(args) > 0 && args[0] == "--ai-setup" {
+		if len(args) != 1 {
+			fmt.Fprintln(out, usage)
+			return 2
+		}
+		return setupAI(ctx, ask, terminal, out)
+	}
+
 	args, headerLines, method, yes, ok := splitFlags(args)
 	if !ok {
 		fmt.Fprintln(out, usage)
 		return 2
-	}
-
-	ask := func(question string) string {
-		fmt.Fprint(out, question)
-		// Read in the background so that Ctrl+C works while waiting.
-		answer := make(chan string, 1)
-		go func() {
-			line, _ := in.ReadString('\n')
-			answer <- strings.TrimSpace(line)
-		}()
-		select {
-		case line := <-answer:
-			return line
-		case <-ctx.Done():
-			return ""
-		}
 	}
 	if len(args) == 0 && terminal {
 		args = []string{ask("URL: "), ask("Number of requests: ")}
@@ -215,6 +210,25 @@ func run(ctx context.Context, args []string, in *bufio.Reader, terminal bool, ou
 		return 130
 	}
 	return 0
+}
+
+// asker returns a function that prints a question and reads one line.
+func asker(ctx context.Context, in *bufio.Reader, out io.Writer) func(string) string {
+	return func(question string) string {
+		fmt.Fprint(out, question)
+		// Read in the background so that Ctrl+C works while waiting.
+		answer := make(chan string, 1)
+		go func() {
+			line, _ := in.ReadString('\n')
+			answer <- strings.TrimSpace(line)
+		}()
+		select {
+		case line := <-answer:
+			return line
+		case <-ctx.Done():
+			return ""
+		}
+	}
 }
 
 // splitFlags separates the flags from the positional values.
