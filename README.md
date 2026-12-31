@@ -102,6 +102,27 @@ described in [docs/json-report.md](docs/json-report.md).
 
 The file name contains the URL path. Delete reports you no longer need.
 
+## AI analysis (optional)
+
+An AI service can explain a report. Any OpenAI-compatible chat API works.
+
+```bash
+limitproof --ai-setup                                   # add services to .env
+limitproof http://localhost:8000/api 200 --analyze --expected-limit 100/min
+limitproof analyze output/<report>.json                 # an earlier report
+```
+
+- The answer is saved as Markdown in `analysis/`.
+- Providers are tried in the order they were added. A connection error, timeout, HTTP error
+  (401, 403, 404, 429, 500 and so on) or unusable answer moves on to the next one.
+- Only the totals of the report are sent, not the list of single requests. They include the
+  tested URL (with secrets hidden) and rate-limit headers, so use a service you trust.
+- `.env` is read from the current folder and holds keys as plain text. Do not commit it, and
+  do not run `--analyze` in a folder whose `.env` you did not write.
+- Without `--expected-limit` the AI does not judge whether the limit is correct.
+- On Windows the API key is visible while you type it.
+- Exit code 5 means the test ran but no provider answered.
+
 ## Try it locally
 
 ```bash
