@@ -6,3 +6,9 @@
 # Test reports stay local; only the folder is in the repository.
 **/output/*
 !**/output/.gitkeep
+
+# AI provider keys and analyses stay local.
+.env
+.env.*
+!.env.example
+**/analysis/
