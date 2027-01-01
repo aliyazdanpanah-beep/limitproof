@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.0
 
 Added: optional AI analysis of reports (`--ai-setup`, `--analyze`, `analyze FILE`,
 `--expected-limit`) with OpenAI-compatible providers and fallback between them.
